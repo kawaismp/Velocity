@@ -135,6 +135,7 @@ import net.kyori.adventure.text.logger.slf4j.ComponentLogger;
 import net.kyori.adventure.text.minimessage.translation.Argument;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
+import net.kyori.adventure.title.Title;
 import net.kyori.adventure.title.Title.Times;
 import net.kyori.adventure.title.TitlePart;
 import net.kyori.adventure.translation.GlobalTranslator;
@@ -195,6 +196,7 @@ public class ConnectedPlayer implements MinecraftConnectionAssociation, Player, 
   private final BundleDelimiterHandler bundleHandler = new BundleDelimiterHandler(this);
 
   private @Nullable String clientBrand;
+  private byte @Nullable [] clientModList; // 26.4+, minecraft:mod_list payload
   private @Nullable Locale effectiveLocale;
   private final @Nullable IdentifiedKey playerKey;
   private @Nullable ClientSettingsPacket clientSettingsPacket;
@@ -500,11 +502,11 @@ public class ConnectedPlayer implements MinecraftConnectionAssociation, Player, 
   }
 
   @Override
-  public void showTitle(net.kyori.adventure.title.@NonNull Title title) {
+  public void showTitle(@NonNull Title title) {
     if (this.getProtocolVersion().noLessThan(ProtocolVersion.MINECRAFT_1_8)) {
       GenericTitlePacket timesPkt = GenericTitlePacket.constructTitlePacket(
           GenericTitlePacket.ActionType.SET_TIMES, this.getProtocolVersion());
-      net.kyori.adventure.title.Title.Times times = title.times();
+      Title.Times times = title.times();
       if (times != null) {
         timesPkt.setFadeIn((int) DurationUtils.toTicks(times.fadeIn()));
         timesPkt.setStay((int) DurationUtils.toTicks(times.stay()));
@@ -789,7 +791,7 @@ public class ConnectedPlayer implements MinecraftConnectionAssociation, Player, 
       result = Notify.create(friendlyReason);
     }
     KickedFromServerEvent originalEvent = new KickedFromServerEvent(this, rs, kickReason,
-        !kickedFromCurrent, result);
+        friendlyReason, !kickedFromCurrent, result);
     handleKickEvent(originalEvent, friendlyReason, kickedFromCurrent);
   }
 
@@ -1041,6 +1043,20 @@ public class ConnectedPlayer implements MinecraftConnectionAssociation, Player, 
     this.clientBrand = clientBrand;
   }
 
+  /**
+   * Returns the raw {@code minecraft:mod_list} payload the client sent after login (26.4+).
+   * The client only sends it once; its is replayed to every backend we connect to.
+   *
+   * @return the payload, or {@code null} if the client didn't send one
+   */
+  byte @Nullable [] getClientModList() {
+    return clientModList;
+  }
+
+  void setClientModList(final byte @Nullable [] clientModList) {
+    this.clientModList = clientModList;
+  }
+
   @Override
   public void playSound(@NotNull Sound sound, @NotNull Sound.Emitter emitter) {
     Preconditions.checkNotNull(sound, "sound");
@@ -1099,7 +1115,7 @@ public class ConnectedPlayer implements MinecraftConnectionAssociation, Player, 
           resultedAddress = address;
         }
         connection.write(new TransferPacket(
-                resultedAddress.getHostName(), resultedAddress.getPort()));
+            resultedAddress.getHostString(), resultedAddress.getPort()));
       }
     });
   }

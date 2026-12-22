@@ -47,6 +47,7 @@ import com.velocitypowered.proxy.protocol.packet.config.FinishedUpdatePacket;
 import com.velocitypowered.proxy.protocol.packet.config.KnownPacksPacket;
 import com.velocitypowered.proxy.protocol.util.PluginMessageUtil;
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufHolder;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import java.util.concurrent.CompletableFuture;
@@ -102,6 +103,17 @@ public class ClientConfigSessionHandler implements MinecraftSessionHandler {
   @Override
   public boolean handle(ClientSettingsPacket packet) {
     player.setClientSettings(packet);
+    // LoginSessionHandler replays settings already available when the backend enters CONFIG.
+    // Settings arriving later must also reach that backend, rather than only updating the proxy.
+    VelocityServerConnection targetServer = player.getConnectionInFlightOrConnectedServer();
+    if (targetServer != null) {
+      MinecraftConnection backend = targetServer.getConnection();
+      if (backend != null
+          && (backend.getState() == StateRegistry.CONFIG
+              || backend.getState() == StateRegistry.PLAY)) {
+        backend.write(packet);
+      }
+    }
     return true;
   }
 
@@ -132,11 +144,21 @@ public class ClientConfigSessionHandler implements MinecraftSessionHandler {
       brandChannel = packet.getChannel();
       // Client sends `minecraft:brand` packet immediately after Login,
       // but at this time the backend server may not be ready
+    } else if (PluginMessageUtil.isModList(packet)) {
+      // 26.4+ clients send `minecraft:mod_list` right after the brand, once per session.
+      player.setClientModList(ByteBufUtil.getBytes(packet.content()));
     } else if (BungeeCordMessageResponder.isBungeeCordMessage(packet)) {
       return true;
     } else if (serverConn != null) {
-      byte[] bytes = ByteBufUtil.getBytes(packet.content());
       ChannelIdentifier id = this.server.getChannelRegistrar().getFromId(packet.getChannel());
+
+      if (serverConn.getConnection() == null) {
+        // The backend connection is still being set up; there is nowhere to send this yet.
+        // Queueing and flushing once the backend reaches configuration would be friendlier to mods.
+        logger.warn("Dropping plugin message on {} from {}: backend connection to {} not ready",
+            packet.getChannel(), player, serverConn.getServerInfo().getName());
+        return true;
+      }
 
       if (id == null) {
         serverConn.ensureConnected().write(packet.retain());
@@ -145,6 +167,7 @@ public class ClientConfigSessionHandler implements MinecraftSessionHandler {
 
       // Handling this stuff async means that we should probably pause
       // the connection while we toss this off into another pool
+      byte[] bytes = ByteBufUtil.getBytes(packet.content());
       serverConn.getPlayer().getConnection().setAutoReading(false);
       this.server.getEventManager()
           .fire(new PluginMessageEvent(serverConn.getPlayer(), serverConn, id, bytes))
@@ -212,8 +235,9 @@ public class ClientConfigSessionHandler implements MinecraftSessionHandler {
 
   @Override
   public boolean handle(ServerboundCustomClickActionPacket packet) {
-    if (player.getConnectionInFlight() != null) {
-      player.getConnectionInFlight().ensureConnected().write(packet.retain());
+    VelocityServerConnection serverConnection = player.getConnectionInFlightOrConnectedServer();
+    if (serverConnection != null) {
+      serverConnection.ensureConnected().write(packet.retain());
       return true;
     }
 
@@ -240,8 +264,8 @@ public class ClientConfigSessionHandler implements MinecraftSessionHandler {
 
     MinecraftConnection smc = serverConnection.getConnection();
     if (smc != null && serverConnection.getPhase().consideredComplete()) {
-      if (packet instanceof PluginMessagePacket) {
-        ((PluginMessagePacket) packet).retain();
+      if (packet instanceof ByteBufHolder bufHolder) {
+        bufHolder.retain();
       }
       smc.write(packet);
     }
@@ -328,12 +352,20 @@ public class ClientConfigSessionHandler implements MinecraftSessionHandler {
   public CompletableFuture<Void> handleBackendFinishUpdate(VelocityServerConnection serverConn) {
     final MinecraftConnection smc = serverConn.ensureConnected();
 
-    final String brand = serverConn.getPlayer().getClientBrand();
-    if (brand != null && brandChannel != null) {
-      final ByteBuf buf = Unpooled.buffer();
-      ProtocolUtils.writeString(buf, brand);
-      final PluginMessagePacket brandPacket = new PluginMessagePacket(brandChannel, buf);
-      smc.write(brandPacket);
+    if (serverConn != serverConn.getPlayer().getConnectedServer()) {
+      final String brand = serverConn.getPlayer().getClientBrand();
+      if (brand != null && brandChannel != null) {
+        final ByteBuf buf = Unpooled.buffer();
+        ProtocolUtils.writeString(buf, brand);
+        final PluginMessagePacket brandPacket = new PluginMessagePacket(brandChannel, buf);
+        smc.write(brandPacket);
+      }
+
+      final byte[] modList = serverConn.getPlayer().getClientModList();
+      if (modList != null) {
+        smc.write(new PluginMessagePacket(PluginMessageUtil.MOD_LIST_CHANNEL,
+            Unpooled.wrappedBuffer(modList)));
+      }
     }
 
     callConfigurationEvent().thenCompose(v -> {

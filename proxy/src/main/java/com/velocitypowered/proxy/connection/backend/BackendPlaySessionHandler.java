@@ -55,6 +55,7 @@ import com.velocitypowered.proxy.protocol.packet.ClientSettingsPacket;
 import com.velocitypowered.proxy.protocol.packet.ClientboundCookieRequestPacket;
 import com.velocitypowered.proxy.protocol.packet.ClientboundStoreCookiePacket;
 import com.velocitypowered.proxy.protocol.packet.DisconnectPacket;
+import com.velocitypowered.proxy.protocol.packet.JoinGamePacket;
 import com.velocitypowered.proxy.protocol.packet.KeepAlivePacket;
 import com.velocitypowered.proxy.protocol.packet.LegacyPlayerListItemPacket;
 import com.velocitypowered.proxy.protocol.packet.PluginMessagePacket;
@@ -162,6 +163,13 @@ public class BackendPlaySessionHandler implements MinecraftSessionHandler {
   public boolean handle(KeepAlivePacket packet) {
     serverConn.getPendingPings().put(packet.getRandomId(), System.nanoTime());
     return false; // forwards on
+  }
+
+  @Override
+  public boolean handle(JoinGamePacket packet) {
+    // We receive this if the connection is reconfigured
+    packet.setOnlineMode(serverConn.getPlayer().isOnlineMode());
+    return false; // forward
   }
 
   @Override
@@ -294,7 +302,7 @@ public class BackendPlaySessionHandler implements MinecraftSessionHandler {
       return true;
     }
 
-    // Register and unregister packets are simply forwarded to the server as-is.
+    // Register and unregister packets are simply forwarded to the client as-is.
     if (PluginMessageUtil.isRegister(packet) || PluginMessageUtil.isUnregister(packet)) {
       return false;
     }
@@ -413,7 +421,8 @@ public class BackendPlaySessionHandler implements MinecraftSessionHandler {
               resultedAddress = originalAddress;
             }
             this.playerConnection.write(new TransferPacket(
-                    resultedAddress.getHostName(), resultedAddress.getPort()));
+                resultedAddress.getHostString(), resultedAddress.getPort(),
+                packet.properties()));
           }
         }, playerConnection.eventLoop());
     return true;
@@ -477,8 +486,10 @@ public class BackendPlaySessionHandler implements MinecraftSessionHandler {
 
   @Override
   public void readCompleted() {
-    playerConnection.flush();
-    packetsFlushed = 0;
+    if (packetsFlushed > 0) {
+      playerConnection.scheduleFlush();
+      packetsFlushed = 0;
+    }
   }
 
   @Override

@@ -2,42 +2,43 @@
 # For more information see: https://docs.github.com/actions/language-and-framework-guides/building-and-testing-java-with-gradle
 
 name: Java CI with Gradle
-
-on: [push]
+on:
+  push:
+    branches-ignore:
+      - dev/4.0.0
+  pull_request:
 
 permissions:
   contents: write
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    # Only run on PRs if the source branch is on someone else's repo
+    if: ${{ github.event_name != 'pull_request' || github.repository != github.event.pull_request.head.repo.full_name }}
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - name: Get commit ID
-        id: vars
-        run: echo "commit_id=$(git rev-parse --short HEAD)" >> $GITHUB_ENV
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
-        with:
-          java-version: 21
-          distribution: 'graalvm'
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Build with Gradle
-        run: ./gradlew build
-
-      - name: Upload JAR to Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: release-${{ env.commit_id }}
-          name: velocity-proxy-${{ env.commit_id }}
-          files: proxy/build/libs/velocity-proxy-*-all.jar
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    - name: Checkout Repository
+      uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - name: Get commit ID
+      id: vars
+      run: echo "commit_id=$(git rev-parse --short HEAD)" >> $GITHUB_ENV
+    - name: Set up JDK 25
+      uses: actions/setup-java@v6
+      with:
+        java-version: 25
+        distribution: 'zulu'
+    - name: Set up Gradle
+      uses: gradle/actions/setup-gradle@v6
+    - name: Build with Gradle
+      run: ./gradlew build --stacktrace
+    - name: Upload JAR to Release
+      if: github.event_name == 'push'
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: release-${{ env.commit_id }}
+        name: velocity-proxy-${{ env.commit_id }}
+        files: proxy/build/libs/velocity-proxy-*-all.jar
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
